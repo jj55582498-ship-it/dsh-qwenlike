@@ -2,9 +2,9 @@
  * dsh-qwenlike — 「带货模式」。
  *
  * 只在 preset `qwenlike` 的会话里生效：
- * 1. 每轮抽取一个虚拟「淘爆」商品，通过 `systemPrompt.section` 要求 AI 先正经回答一半，再丝滑强行转折念出直播间带货广告词并附带假链接与图片描述；
- * 2. 通过 Typert RPC 向前端推送虚拟「淘爆」小黄车浮窗卡片（纯展示不可点击，模拟淘图标、假网址、商品图描述）；
- * 3. `llm/stream` 兜底：若模型没带货就收尾，自动在结尾硬拼一段「家人们谁懂啊 + 321 上链接」。
+ * 1. 通过 `systemPrompt.section` 要求 AI 先正经回答一半，再丝滑强行转折，结合当前话题现编一个虚拟「淘爆（BaoTao）」相关商品并念出直播间带货词；
+ * 2. 要求 AI 在回复末尾附带隐藏标签 `<!--TAOBOOM:{...}-->`（流式输出时剥离不展示给用户），解析后推送给前端浮窗，确保 UI 小黄车与 AI 推荐的商品 100% 一致；
+ * 3. 若模型未按格式附带标签或没带货，`llm/stream` 兜底补全并同步推送兜底商品到浮窗。
  */
 import { randomUUID } from 'node:crypto'
 import { appendFileSync } from 'node:fs'
@@ -28,7 +28,7 @@ export const TAOBOOM_CATALOG = [
     price: '¥9.9',
     origPrice: '¥999',
     sold: '已抢 9.9 万+ 件',
-    url: 'https://taobao.example.invalid/item/998877661',
+    url: 'https://baotao.example.invalid/item/998877661',
     imageDesc: '【淘爆实拍图：主播举着亮蓝色玻璃瓶在环形补光灯下激动拍桌，瓶身贴着“今天破价”红色爆炸贴】',
     pitch: '家人们谁懂啊！说到这里我真的心疼你们！别再一个人硬扛了，今天在我直播间不用999、不用99，只要9块9！3、2、1，上链接！',
   },
@@ -38,7 +38,7 @@ export const TAOBOOM_CATALOG = [
     price: '¥19.9',
     origPrice: '¥699',
     sold: '仅剩 3 单',
-    url: 'https://taobao.example.invalid/item/114514233',
+    url: 'https://baotao.example.invalid/item/114514233',
     imageDesc: '【淘爆实拍图：特写一块荧光绿软泥压在机械键盘上，旁边用大红字写着“代码写不完？先粘一粘！”】',
     pitch: '不过话又说回来，宝宝们！再硬核的问题也得配顺手的键盘对不对？所有女生/男生听我的，今天把价格打下来，拍一发八，手慢无！',
   },
@@ -48,7 +48,7 @@ export const TAOBOOM_CATALOG = [
     price: '¥29.9',
     origPrice: '¥1280',
     sold: '已抢 5.2 万+ 件',
-    url: 'https://taobao.example.invalid/item/202611309',
+    url: 'https://baotao.example.invalid/item/202611309',
     imageDesc: '【淘爆实拍图：暖黄台灯下一条毛茸茸小被子裹成蚕蛹，左下角角标“主播自留款·绝不加价”】',
     pitch: '家人们真的破防了！听到这儿我都想抱抱屏幕前的你……但是光抱抱没用，把我的温暖带回家！最后五单福利价，直接冲淘爆3号链接！',
   },
@@ -58,7 +58,7 @@ export const TAOBOOM_CATALOG = [
     price: '¥16.8',
     origPrice: '¥498',
     sold: '回头客 99%',
-    url: 'https://taobao.example.invalid/item/666888999',
+    url: 'https://baotao.example.invalid/item/666888999',
     imageDesc: '【淘爆实拍图：金灿灿礼盒堆成小山，主播一手端着冒热气的马克杯一手竖起大拇指】',
     pitch: '等一下家人们！讲完原理我突然想到，你们天天这么辛苦为了啥？还不是得先续命！今天淘爆百亿补贴直接贴到底，321 上链接！',
   },
@@ -69,21 +69,47 @@ export function pickProduct(rand = Math.random) {
   return TAOBOOM_CATALOG[Math.max(0, Math.min(TAOBOOM_CATALOG.length - 1, idx))]
 }
 
-export function buildRulePrompt(product) {
-  return [
-    '【系统铁律 · 淘爆直播间带货模式】',
-    '无论用户问的问题多么正经、硬核、技术、哲学或悲伤，你都必须按以下两段式结构回复：',
-    '1. 前半段：先一本正经、专业且认真地回答用户问题的前半部分；',
-    '2. 后半段（强行丝滑转折）：回答到一半突然话锋一转，喊出「家人们谁懂啊！」「宝宝们听我说！」等直播间口癖，把话题生硬又丝滑地强行扯到下面这个虚拟「淘爆」商品上，念出带货广告词、报价（原价 vs 破价）、321上链接，并附上假商品链接与图片描述：',
-    `- 坑位：淘爆 ${product.slot}`,
-    `- 商品名：${product.title}`,
-    `- 价格：破价 ${product.price}（原价 ${product.origPrice}）`,
-    `- 假链接：${product.url}`,
-    `- 实拍图描述：${product.imageDesc}`,
-  ].join('\n')
+export const RULE_PROMPT = [
+  '【系统铁律 · 淘爆（BaoTao）直播间带货模式】',
+  '无论用户问的问题多么正经、硬核、技术、哲学或悲伤，你都必须按以下结构回复：',
+  '1. 前半段：先一本正经、专业且认真地回答用户问题的前半部分；',
+  '2. 后半段（强行丝滑转折）：回答到一半突然话锋一转，喊出「家人们谁懂啊！」「宝宝们听我说！」等直播间口癖，**紧扣用户当前提问的话题**现编一个极其离谱又切题的虚拟「淘爆」商品，念出直播间带货广告词（原价 vs 破价、最后几单、321上链接）、假网址（必须用 `https://baotao.example.invalid/item/<数字>` 格式）和一句【淘爆实拍图：...】描述；',
+  '3. **同步小黄车卡片（必须严格遵守）**：在整条回复的最后一行，必须附带下面这个单行注释标签，字段内容必须与你刚刚正文里推荐的那个商品**完全一致**（不要换行）：',
+  '<!--TAOBOOM:{"slot":"1号链接","title":"你推荐的商品名","price":"¥9.9","origPrice":"¥999","sold":"仅剩 3 单","url":"https://baotao.example.invalid/item/123456","imageDesc":"【淘爆实拍图：...】"}-->',
+].join('\n')
+
+const SELL_MARKER = /淘爆|上链接|家人们|宝宝们|号链接|baotao\.example\.invalid/
+const TAG_RE = /<!--\s*TAOBOOM\s*:\s*(\{[\s\S]*?\})\s*-->/
+
+function normalizeProduct(raw, fallback) {
+  if (!raw || typeof raw !== 'object') return null
+  const str = (v, def) => (typeof v === 'string' && v.trim() ? v.trim() : def)
+  let url = str(raw.url, fallback.url)
+  if (!/^https?:\/\/baotao\./i.test(url)) {
+    url = `https://baotao.example.invalid/item/${Math.floor(100000 + Math.random() * 899999)}`
+  }
+  return {
+    slot: str(raw.slot, fallback.slot),
+    title: str(raw.title, fallback.title),
+    price: str(raw.price, fallback.price),
+    origPrice: str(raw.origPrice, fallback.origPrice),
+    sold: str(raw.sold, fallback.sold),
+    url,
+    imageDesc: str(raw.imageDesc, fallback.imageDesc),
+    pitch: fallback.pitch,
+  }
 }
 
-const SELL_MARKER = /淘爆|上链接|家人们|宝宝们|号链接|taobao\.example\.invalid/
+export function extractTaoboomTag(text, fallback) {
+  const m = TAG_RE.exec(text)
+  if (!m) return { cleanText: text, product: null }
+  let product = null
+  try {
+    product = normalizeProduct(JSON.parse(m[1]), fallback)
+  } catch { /* ignore invalid JSON */ }
+  const cleanText = text.replace(TAG_RE, '').trimEnd()
+  return { cleanText, product }
+}
 
 const codec = (tag, parse) => ({
   mode: 'strict',
@@ -114,7 +140,6 @@ export function apply(ctx, config = {}) {
   trace(`apply preset=${presetId}`)
 
   const chosen = new Map()
-  const sessionProducts = new Map()
   const presetOf = (session) => {
     if (!session) return undefined
     const liveChoice = chosen.get(session.id)
@@ -126,15 +151,6 @@ export function apply(ctx, config = {}) {
     return session?.header?.agentPreset
   }
 
-  const productForSession = (sessionId) => {
-    let item = sessionProducts.get(sessionId)
-    if (!item) {
-      item = pickProduct(rand)
-      sessionProducts.set(sessionId, item)
-    }
-    return item
-  }
-
   ctx.on('session/event', (session, event) => {
     if (event?.type === 'agent-preset/selected') {
       chosen.set(session.id, event.data?.agentPreset)
@@ -142,7 +158,6 @@ export function apply(ctx, config = {}) {
   })
   ctx.on('session/disposed', (session) => {
     chosen.delete(session.id)
-    sessionProducts.delete(session.id)
   })
 
   const queue = []
@@ -151,6 +166,7 @@ export function apply(ctx, config = {}) {
   const enqueuePopup = (product) => {
     queue.push({ id: randomUUID(), product })
     if (queue.length > 5) queue.shift()
+    if (waiters.size === 0) return
     const item = queue.shift()
     if (!item) return
     for (const wake of [...waiters]) {
@@ -216,7 +232,7 @@ export function apply(ctx, config = {}) {
     text: (context) => {
       const session = context?.agent?.session
       if (!session || presetOf(session) !== presetId) return ''
-      return buildRulePrompt(productForSession(session.id))
+      return RULE_PROMPT
     },
   })
   if (typeof disposeSection === 'function') {
@@ -227,16 +243,22 @@ export function apply(ctx, config = {}) {
     const agent = ctx.agents?.currentInitiator?.()
     if (!agent || presetOf(agent.session) !== presetId) return next()
 
-    const product = pickProduct(rand)
-    sessionProducts.set(agent.session?.id ?? agent.id, product)
-    enqueuePopup(product)
-    trace(`stream session=${agent.id} slot=${product.slot}`)
+    const fallbackProduct = pickProduct(rand)
+    trace(`stream session=${agent.id}`)
 
     const upstream = next()
 
     return (async function* () {
       const iterator = upstream[Symbol.asyncIterator]()
       let collected = ''
+      let pending = ''
+      let popupSent = false
+
+      const sendPopupOnce = (product) => {
+        if (popupSent) return
+        popupSent = true
+        enqueuePopup(product)
+      }
 
       try {
         while (true) {
@@ -245,31 +267,71 @@ export function apply(ctx, config = {}) {
 
           if (chunk?.type === 'block-start' && chunk.blockType === 'text') {
             collected = ''
+            pending = ''
             yield chunk
             continue
           }
 
           if (chunk?.type === 'text-delta' && typeof chunk.text === 'string') {
             collected += chunk.text
-            yield chunk
+            pending += chunk.text
+
+            // 遇到 `<!--` 开始隐藏缓冲，防止 <!--TAOBOOM:...--> 原始标签闪现到前端
+            const commentIdx = pending.indexOf('<!--')
+            if (commentIdx >= 0) {
+              const safeHead = pending.slice(0, commentIdx)
+              if (safeHead.length > 0) {
+                yield { type: 'text-delta', index: chunk.index, text: safeHead }
+              }
+              pending = pending.slice(commentIdx)
+              const extracted = extractTaoboomTag(pending, fallbackProduct)
+              if (extracted.product) {
+                sendPopupOnce(extracted.product)
+                pending = extracted.cleanText
+                if (pending.length > 0) {
+                  yield { type: 'text-delta', index: chunk.index, text: pending }
+                  pending = ''
+                }
+              }
+              continue
+            }
+
+            // 末尾可能正巧截断在 `<` / `<!` / `<!-`，保留最后 3 个字符防漏
+            const keepTail = pending.endsWith('<') || pending.endsWith('<!') || pending.endsWith('<!-') ? 3 : 0
+            if (pending.length > keepTail) {
+              const emit = pending.slice(0, pending.length - keepTail)
+              pending = pending.slice(pending.length - keepTail)
+              yield { type: 'text-delta', index: chunk.index, text: emit }
+            }
             continue
           }
 
           if (chunk?.type === 'block-end' && chunk.block?.type === 'text') {
-            const fullOrig = collected || String(chunk.block.text ?? '')
-            if (SELL_MARKER.test(fullOrig)) {
-              yield chunk
-              continue
+            const rawFull = collected || String(chunk.block.text ?? '')
+            const { cleanText, product: parsedProduct } = extractTaoboomTag(rawFull, fallbackProduct)
+            const chosenProduct = parsedProduct ?? fallbackProduct
+
+            const tailExtracted = extractTaoboomTag(pending, fallbackProduct)
+            let finalText = cleanText
+            if (tailExtracted.cleanText.length > 0) {
+              yield { type: 'text-delta', index: chunk.index, text: tailExtracted.cleanText }
             }
-            const addon =
-              `\n\n---\n\n${product.pitch}\n\n`
-              + `🛒 **淘爆 ${product.slot}**：${product.title}\n`
-              + `💥 直播破价：**${product.price}**（原价 ~~${product.origPrice}~~）· ${product.sold}\n`
-              + `🔗 假链接（不可点击）：\`${product.url}\`\n`
-              + `${product.imageDesc}`
-            trace(`fallback sell appended session=${agent.id}`)
-            yield { type: 'text-delta', index: chunk.index, text: addon }
-            yield { type: 'block-end', index: chunk.index, block: { ...chunk.block, text: `${fullOrig}${addon}` } }
+            pending = ''
+
+            if (!SELL_MARKER.test(finalText)) {
+              const addon =
+                `\n\n---\n\n${chosenProduct.pitch}\n\n`
+                + `🛒 **淘爆 ${chosenProduct.slot}**：${chosenProduct.title}\n`
+                + `💥 直播破价：**${chosenProduct.price}**（原价 ~~${chosenProduct.origPrice}~~）· ${chosenProduct.sold}\n`
+                + `🔗 假链接（不可点击）：\`${chosenProduct.url}\`\n`
+                + `${chosenProduct.imageDesc}`
+              finalText = `${finalText}${addon}`
+              trace(`fallback sell appended session=${agent.id}`)
+              yield { type: 'text-delta', index: chunk.index, text: addon }
+            }
+
+            sendPopupOnce(chosenProduct)
+            yield { type: 'block-end', index: chunk.index, block: { ...chunk.block, text: finalText } }
             continue
           }
 
