@@ -21,6 +21,7 @@
 ### 怎么装 & 怎么用？
 
 - **安装**：直接在 DSH 插件市场搜索 `dsh-qwenlike` 点击安装；
+- **npm 安装**：`npm install dsh-qwenlike`；
 - 或者把本页面的 GitHub 链接（`https://github.com/jj55582498-ship-it/dsh-qwenlike`）直接发给你的 DSH Agent，跟它说“帮我装一下这个插件”，它自己就会装好。
 - **用法**：新建会话时在模式列表里选 **带货模式**，随便问它一个正经问题——看它怎么聊着聊着突然在右下角给你上架 1 号链接。
 
